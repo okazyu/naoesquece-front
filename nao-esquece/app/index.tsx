@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState } from "react";
 import {
   SafeAreaView,
   ScrollView,
@@ -7,45 +7,55 @@ import {
   TextInput,
   Pressable,
   View,
-} from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
+} from "react-native";
 
-import { parseMeetingText } from '../utils/parseMeetingText';
-import { Meeting } from '../types/meetings';
-import { sortMeetingsByDateTime } from '../utils/sortMeetings';
-
-const STORAGE_KEY = '@naoPerde:meetings';
+import { setupNotifications, scheduleMeetingNotification } from "../services/notifications";
+import { parseMeetingText } from "../utils/parseMeetingText";
+import { Meeting } from "../types/meetings";
+import {
+  getMeetings,
+  createMeeting,
+  deleteMeeting as deleteMeetingRequest,
+} from "../services/meetingsApi";
+import {
+  mapDraftToCreatePayload,
+  mapMeetingResponseToMeeting,
+} from "../utils/meetingMapper";
 
 export default function HomeScreen() {
-  const [message, setMessage] = useState('');
+  const [message, setMessage] = useState("");
   const [draft, setDraft] = useState<Meeting | null>(null);
   const [meetings, setMeetings] = useState<Meeting[]>([]);
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadMeetings();
-  }, []);
-
-  async function loadMeetings() {
+useEffect(() => {
+  async function init() {
     try {
-      const stored = await AsyncStorage.getItem(STORAGE_KEY);
-
-      if (stored) {
-        const parsedMeetings: Meeting[] = JSON.parse(stored);
-        setMeetings(sortMeetingsByDateTime(parsedMeetings));
-      }
-    } catch (error) {
-      console.log('Erro ao carregar reuniões:', error);
-    } finally {
-      setLoading(false);
+      await setupNotifications();
+      await loadMeetings();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Erro ao iniciar app");
     }
   }
 
-  async function persistMeetings(updatedMeetings: Meeting[]) {
+  init();
+}, []);
+
+  async function loadMeetings() {
     try {
-      await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(updatedMeetings));
-    } catch (error) {
-      console.log('Erro ao salvar reuniões:', error);
+      setError(null);
+      setLoading(true);
+
+      const response = await getMeetings();
+      const mapped = response.map(mapMeetingResponseToMeeting);
+
+      setMeetings(mapped);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Erro ao carregar reuniões");
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -63,29 +73,50 @@ export default function HomeScreen() {
   }
 
   async function handleSave() {
-    if (!draft) return;
+  if (!draft) return;
 
-    const updatedMeetings = sortMeetingsByDateTime([...meetings, draft]);
-    setMeetings(updatedMeetings);
-    await persistMeetings(updatedMeetings);
+  try {
+    setSaving(true);
+    setError(null);
+
+    const payload = mapDraftToCreatePayload(draft, message);
+    const created = await createMeeting(payload);
+    const mapped = mapMeetingResponseToMeeting(created);
+
+    setMeetings((prev) => [mapped, ...prev]);
+
+    await scheduleMeetingNotification({
+      meetingId: created.id,
+      title: created.title,
+      startAt: created.startAt,
+    });
 
     setDraft(null);
-    setMessage('');
+    setMessage("");
+  } catch (err) {
+    setError(err instanceof Error ? err.message : "Erro ao salvar reunião");
+  } finally {
+    setSaving(false);
   }
+}
 
   async function handleDelete(id: string) {
-    const updatedMeetings = sortMeetingsByDateTime(
-      meetings.filter((meeting) => meeting.id !== id)
-    );
+    try {
+      setError(null);
 
-    setMeetings(updatedMeetings);
-    await persistMeetings(updatedMeetings);
+      await deleteMeetingRequest(id);
+      setMeetings((prev) => prev.filter((meeting) => meeting.id !== id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Erro ao excluir reunião");
+    }
   }
 
   return (
     <SafeAreaView style={styles.safe}>
       <ScrollView contentContainerStyle={styles.container}>
-        <Text style={styles.title}>Don't Forget!</Text>
+        <Text style={styles.title}>Não esquece!</Text>
+
+        {error ? <Text style={styles.error}>{error}</Text> : null}
 
         <TextInput
           value={message}
@@ -130,8 +161,10 @@ export default function HomeScreen() {
               onChange={(v) => setDraft({ ...draft, link: v })}
             />
 
-            <Pressable style={styles.saveButton} onPress={handleSave}>
-              <Text style={styles.buttonText}>Salvar reunião</Text>
+            <Pressable style={styles.saveButton} onPress={handleSave} disabled={saving}>
+              <Text style={styles.buttonText}>
+                {saving ? "Salvando..." : "Salvar reunião"}
+              </Text>
             </Pressable>
           </View>
         )}
@@ -148,7 +181,7 @@ export default function HomeScreen() {
               <View key={m.id} style={styles.meeting}>
                 <Text style={styles.meetingTitle}>{m.title}</Text>
                 <Text style={styles.meetingText}>
-                  {m.date ?? 'Sem data'} {m.startTime ?? ''}
+                  {m.date ?? "Sem data"} {m.startTime ?? ""}
                 </Text>
 
                 {m.link ? <Text style={styles.link}>{m.link}</Text> : null}
@@ -168,6 +201,7 @@ export default function HomeScreen() {
   );
 }
 
+
 function Field({
   label,
   value,
@@ -181,7 +215,7 @@ function Field({
     <View>
       <Text style={styles.label}>{label}</Text>
       <TextInput
-        value={value ?? ''}
+        value={value ?? ""}
         onChangeText={onChange}
         style={styles.field}
         placeholderTextColor="#64748b"
@@ -193,100 +227,106 @@ function Field({
 const styles = StyleSheet.create({
   safe: {
     flex: 1,
-    backgroundColor: '#0f172a',
+    backgroundColor: "#0f172a",
   },
   container: {
     padding: 20,
     gap: 12,
   },
   title: {
-    color: '#fff',
+    color: "#fff",
     fontSize: 26,
-    fontWeight: '700',
+    fontWeight: "700",
   },
   input: {
-    backgroundColor: '#1e293b',
+    backgroundColor: "#1e293b",
     borderRadius: 12,
     padding: 12,
-    color: '#fff',
+    color: "#fff",
     minHeight: 120,
   },
   button: {
-    backgroundColor: '#2563eb',
+    backgroundColor: "#2563eb",
     padding: 12,
     borderRadius: 12,
-    alignItems: 'center',
+    alignItems: "center",
   },
   saveButton: {
-    backgroundColor: '#16a34a',
+    backgroundColor: "#16a34a",
     padding: 12,
     borderRadius: 12,
-    alignItems: 'center',
+    alignItems: "center",
     marginTop: 10,
   },
   deleteButton: {
-    backgroundColor: '#7f1d1d',
+    backgroundColor: "#7f1d1d",
     paddingVertical: 8,
     paddingHorizontal: 10,
     borderRadius: 8,
-    alignSelf: 'flex-start',
+    alignSelf: "flex-start",
     marginTop: 10,
   },
   deleteButtonText: {
-    color: '#fff',
-    fontWeight: '700',
+    color: "#fff",
+    fontWeight: "700",
     fontSize: 12,
   },
   buttonText: {
-    color: '#fff',
-    fontWeight: '700',
+    color: "#fff",
+    fontWeight: "700",
   },
   card: {
-    backgroundColor: '#1e293b',
+    backgroundColor: "#1e293b",
     padding: 16,
     borderRadius: 16,
     gap: 10,
   },
   cardTitle: {
-    color: '#fff',
+    color: "#fff",
     fontSize: 18,
-    fontWeight: '700',
+    fontWeight: "700",
   },
   label: {
-    color: '#93c5fd',
+    color: "#93c5fd",
     fontSize: 12,
     marginBottom: 4,
   },
   field: {
-    backgroundColor: '#0f172a',
+    backgroundColor: "#0f172a",
     borderRadius: 8,
     padding: 10,
-    color: '#fff',
+    color: "#fff",
   },
   list: {
     marginTop: 10,
     gap: 10,
   },
   meeting: {
-    backgroundColor: '#1e293b',
+    backgroundColor: "#1e293b",
     padding: 12,
     borderRadius: 12,
   },
   meetingTitle: {
-    color: '#fff',
-    fontWeight: '700',
+    color: "#fff",
+    fontWeight: "700",
     fontSize: 16,
   },
   meetingText: {
-    color: '#cbd5f5',
+    color: "#cbd5f5",
     marginTop: 4,
   },
   link: {
-    color: '#60a5fa',
+    color: "#60a5fa",
     fontSize: 12,
     marginTop: 6,
   },
   empty: {
-    color: '#94a3b8',
+    color: "#94a3b8",
+  },
+  error: {
+    color: "#fca5a5",
+    backgroundColor: "#450a0a",
+    padding: 10,
+    borderRadius: 10,
   },
 });
